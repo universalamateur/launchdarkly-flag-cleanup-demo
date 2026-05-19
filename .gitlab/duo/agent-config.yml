@@ -1,0 +1,14 @@
+# Agent configuration for the LaunchDarkly flag-cleanup demo.
+# Docs: https://docs.gitlab.com/user/duo_agent_platform/agents/
+#
+# DAP reads this file from the project's default branch only — caching ~5 min.
+# (Citation: lib/gitlab/duo_agent_platform/config.rb#L136-141.)
+
+# prescript: |
+#   echo "=== LD flag-cleanup flow started ==="
+#   echo "MR: $CI_MERGE_REQUEST_IID"
+#   echo "Project: $CI_PROJECT_NAME"
+#   echo "===================================="
+
+# Uncomment for verbose logging while iterating on the flow:
+# debug_level: debug

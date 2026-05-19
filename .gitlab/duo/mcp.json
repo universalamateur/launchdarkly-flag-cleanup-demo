@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "launchdarkly_fm": {
+      "type": "http",
+      "url": "https://mcp.launchdarkly.com/mcp/fm",
+      "approvedTools": true,
+      "auth": {
+        "type": "oauth2",
+        "client_id_env": "LD_MCP_CLIENT_ID",
+        "client_secret_env": "LD_MCP_CLIENT_SECRET"
+      }
+    }
+  }
+}

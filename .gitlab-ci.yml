@@ -1,0 +1,18 @@
+# Minimal CI — exists so pipelines are wired up for the project.
+# The DAP custom flow runs outside of `.gitlab-ci.yml`; it's triggered by
+# `merge_request_ready` against the flow registered in `.gitlab/duo/flows/`.
+
+stages:
+  - validate
+
+validate-flow-yaml:
+  stage: validate
+  image: alpine:3
+  script:
+    - apk add --no-cache yq
+    - echo "Validating .gitlab/duo/flows/launchdarkly-cleanup.yml is parseable YAML"
+    - yq eval '.' .gitlab/duo/flows/launchdarkly-cleanup.yml > /dev/null
+    - echo "OK"
+  rules:
+    - changes:
+        - .gitlab/duo/flows/**/*
