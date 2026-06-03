@@ -38,8 +38,27 @@ export async function refundCustomer(customer, amount) {
   }
 }
 
+export async function previewCheckoutTotal(customer, cart) {
+  await ldClient.waitForInitialization();
+
+  // Same rolled-out flag as chargeCustomer; preview must match the live path.
+  const useNewPricing = await ldClient.variation(
+    'payments-v2-pricing-engine',
+    customer,
+    false,
+  );
+
+  if (useNewPricing) {
+    return previewWithV2Engine(customer, cart);
+  } else {
+    return previewWithLegacyEngine(customer, cart);
+  }
+}
+
 // Helper stubs — not part of the demo logic.
 function chargeWithV2Engine(_customer, _amount) { return { ok: true }; }
 function chargeWithLegacyEngine(_customer, _amount) { return { ok: true }; }
 function instantRefund(_customer, _amount) { return { ok: true }; }
 function scheduledRefund(_customer, _amount) { return { ok: true }; }
+function previewWithV2Engine(_customer, _cart) { return { total: 0 }; }
+function previewWithLegacyEngine(_customer, _cart) { return { total: 0 }; }
