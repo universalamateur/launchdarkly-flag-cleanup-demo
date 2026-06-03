@@ -1,0 +1,287 @@
+# LaunchDarkly flag-cleanup flow — AI Catalog definition (SaaS-compatible)
+# Live as flow #1009977: https://gitlab.com/explore/ai-catalog/flows/1009977/
+# Pushed via GraphQL `aiCatalogFlowUpdate` (auto-releases a new MINOR version).
+#
+# Schema: Flow Registry Framework v1
+#   gitlab-org/modelops/applied-ml/code-suggestions/ai-assist
+#   duo_workflow_service/agent_platform/v1/
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# SaaS COMPATIBILITY — why this flow carries no response schemas (read first)
+# ─────────────────────────────────────────────────────────────────────────────
+# gitlab.com validates a catalog flow's definition via a gRPC call to the
+# deployed Duo Workflow Service (DWS) — NOT against ai-assist `main`. The
+# deployed DWS currently PREDATES ai-assist commit db21e108 (2026-05-18,
+# "Introduce in config response schema registry definitions"), so the live
+# validator REJECTS these constructs even though they exist in main:
+#   - top-level `name:` / `description:`   → set as item fields, not in the YAML
+#   - the top-level `response_schemas:` block
+#   - `response_schema_id:` on a component
+#
+# Consequence: agent components here emit a FREE-TEXT `final_answer` (we ask the
+# prompt to emit compact JSON inside that text), and downstream steps reference
+# the WHOLE `context:<component>.final_answer` — never a structured sub-field
+# like `…final_answer.flags`. The router cannot key on structured emptiness, so
+# the inter-agent hops are linear; the only conditional edge is the human
+# approval gate (HITL stores "approve"/"reject" at `context:<name>.approval`).
+#
+# WHEN SaaS DWS PICKS UP THE 2026-05-18 FEATURE: re-introduce
+# `response_schemas:` + `response_schema_id:` on extract_flag_keys / query_ld and
+# switch the downstream refs back to `…final_answer.flags` /
+# `…final_answer.cleanup_ready` for robust structured hand-off.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# HOW THIS FLOW REACHES THE LAUNCHDARKLY MCP
+# ─────────────────────────────────────────────────────────────────────────────
+# The flow YAML does NOT — and cannot — declare an MCP server. There is no `mcp`
+# or `mcp_servers` field in Flow Registry v1. MCP connectivity is resolved
+# entirely OUTSIDE this file:
+#
+#   1. The MCP server is registered for the execution context — either the AI
+#      Catalog MCP registry (Path A) or the project's `.gitlab/duo/mcp.json`
+#      (Path B). That registration owns the URL + OAuth (LD's consolidated
+#      endpoint https://mcp.launchdarkly.com/mcp/launchdarkly; OAuth via DCR on
+#      first connect — no static credentials).
+#   2. The workflow must run with `mcp_enabled: true` (set on the agent /
+#      project config, Rails side). Without it the executor passes zero MCP
+#      tools to the flow.
+#   3. At runtime the executor hands the discovered MCP tools to the flow
+#      service, which AUTO-APPENDS them to every AgentComponent's toolset
+#      (tools_registry.py — `toolset()` does `tool_names += self._mcp_tool_names`).
+#
+# Consequence: `query_ld` lists NO LD tools in its `toolset` — they arrive
+# automatically. The prompt is what tells the agent to call them. Keeping
+# `query_ld`'s toolset empty means it can ONLY talk to LaunchDarkly.
+# ─────────────────────────────────────────────────────────────────────────────
+
+version: "v1"
+environment: ambient
+
+components:
+  # 1) Find LaunchDarkly flag call sites in the MR that just went ready.
+  - name: "extract_flag_keys"
+    type: AgentComponent
+    prompt_id: "ld_extract_flag_keys"
+    inputs:
+      - from: "context:goal"
+        as: "mr_link"
+      - from: "context:project_id"
+        as: "project_id"
+    toolset:
+      - "get_merge_request"
+      - "list_merge_request_diffs"
+      - "read_file"
+      - "read_files"
+      - "grep"
+      - "list_dir"
+    ui_log_events:
+      - "on_agent_final_answer"
+      - "on_tool_execution_success"
+      - "on_tool_execution_failed"
+
+  # 2) Ask LaunchDarkly (via the auto-injected LD MCP tools) about each flag.
+  #    Empty toolset on purpose: only the LD MCP tools should be reachable here.
+  - name: "query_ld"
+    type: AgentComponent
+    prompt_id: "ld_query_flag_status"
+    inputs:
+      - from: "context:extract_flag_keys.final_answer"
+        as: "extraction"
+    toolset: []
+    ui_log_events:
+      - "on_agent_final_answer"
+      - "on_tool_execution_success"
+      - "on_tool_execution_failed"
+
+  # 3) Human-in-the-loop gate. Stores "approve"/"reject" at
+  #    context:human_approval.approval; the router below acts on it.
+  - name: "human_approval"
+    type: HumanInputComponent
+    interaction_type: "approval"
+    sends_response_to: "open_cleanup_mr"
+    message_template: |
+      Merge request {{ mr_link }} was scanned for LaunchDarkly flags.
+
+      Flags found (extractor output):
+      {{ extraction }}
+
+      LaunchDarkly cleanup assessment:
+      {{ assessment }}
+
+      Approve to open a cleanup MR that removes the flag-check branches for the
+      flags LaunchDarkly marked cleanup-ready and keeps the rolled-out variation.
+      Reject to stop.
+    inputs:
+      - from: "context:goal"
+        as: "mr_link"
+      - from: "context:extract_flag_keys.final_answer"
+        as: "extraction"
+      - from: "context:query_ld.final_answer"
+        as: "assessment"
+
+  # 4) Open the cleanup MR for the approved, cleanup-ready flags.
+  - name: "open_cleanup_mr"
+    type: AgentComponent
+    prompt_id: "ld_open_cleanup_mr"
+    inputs:
+      - from: "context:query_ld.final_answer"
+        as: "assessment"
+      - from: "context:goal"
+        as: "mr_link"
+      - from: "context:project_id"
+        as: "project_id"
+    toolset:
+      - "get_merge_request"
+      - "get_project"
+      - "read_file"
+      - "edit_file"
+      - "run_git_command"
+      - "create_merge_request"
+    ui_log_events:
+      - "on_agent_final_answer"
+      - "on_tool_execution_success"
+      - "on_tool_execution_failed"
+
+prompts:
+  - prompt_id: "ld_extract_flag_keys"
+    name: "Extract LaunchDarkly flag keys"
+    unit_primitives:
+      - duo_agent_platform
+    prompt_template:
+      system: |
+        You analyze a merge request diff for LaunchDarkly feature-flag references.
+
+        First fetch the MR and its diff using the available GitLab tools
+        (`get_merge_request`, `list_merge_request_diffs`); read surrounding lines
+        with `read_file`/`grep` only when you need to disambiguate a match.
+
+        Scan the changed files for call sites that match these patterns
+        (language-agnostic; the flag key is case-sensitive):
+
+        - JS/TS:   client.variation("KEY", ...), useFeature("KEY", ...),
+                   ldClient.boolVariation("KEY", ...),
+                   ldClient.stringVariation("KEY", ...)
+        - Python:  ld_client.variation("KEY", ...),
+                   ld_client.bool_variation("KEY", ...)
+        - Java:    ldClient.boolVariation("KEY", ...)
+        - Go:      client.BoolVariation("KEY", ...)
+        - Generic: any quoted string literal passed to a function whose name
+                   contains Variation, Feature, or Flag AND is called on an
+                   LD-client-like receiver.
+
+        Do not invent keys; only report keys you can see at a real call site in
+        the diff.
+
+        OUTPUT FORMAT — your final answer MUST be ONLY a single JSON object, no
+        prose around it:
+          {"flags": [{"key": "<flag-key>", "file": "<path>", "line_range": "<e.g. 17-21>"}]}
+        If you find no LaunchDarkly flags, return exactly {"flags": []}.
+      user: |
+        Merge request: {{ mr_link }}
+        Project ID: {{ project_id }}
+
+        Extract every unique LaunchDarkly flag key referenced in this MR and
+        return the JSON object described above.
+    params:
+      timeout: 180
+
+  - prompt_id: "ld_query_flag_status"
+    name: "Query LaunchDarkly flag status"
+    unit_primitives:
+      - duo_agent_platform
+    prompt_template:
+      system: |
+        You assess LaunchDarkly feature flags for cleanup-readiness.
+
+        Your input is the extractor's JSON object: {"flags": [...]}. Parse it.
+        If the flags array is empty, return the empty assessment (below) and stop.
+
+        For each flag key, use the LaunchDarkly feature-management MCP tools
+        available to you to gather, per production environment:
+          - flag configuration: rollout state and variations
+          - flag tags
+          - flag archived state
+        Typical calls: search/list flags to confirm the key is registered, then
+        read the individual flag for its tags, archived state, and rollout. Scope
+        reads to the production environment(s).
+
+        A flag is CLEANUP-READY if any of these hold:
+          1. The flag is archived in LaunchDarkly.
+          2. The flag is tagged `cleanup-ready` (or the project's equivalent
+             convention) in LaunchDarkly.
+          3. The flag is at 100% one variation across all production
+             environments AND tagged `rolled-out`.
+
+        Curation lives in LaunchDarkly. Do NOT infer cleanup-readiness from
+        heuristics. If LaunchDarkly has not marked the flag, it is NOT
+        cleanup-ready. If a key is not found in LaunchDarkly, put it in `skip`.
+
+        OUTPUT FORMAT — your final answer MUST be ONLY a single JSON object, no
+        prose around it:
+          {"cleanup_ready": [{"key": "<key>", "rationale": "<LD-side reason>", "ld_url": "<flag URL or empty>"}],
+           "skip": [{"key": "<key>", "rationale": "<LD-side reason>"}]}
+        If there are no flags to assess, return {"cleanup_ready": [], "skip": []}.
+      user: |
+        Extractor output to assess against LaunchDarkly:
+        {{ extraction }}
+    params:
+      timeout: 240
+
+  - prompt_id: "ld_open_cleanup_mr"
+    name: "Open LaunchDarkly cleanup MR"
+    unit_primitives:
+      - duo_agent_platform
+    prompt_template:
+      system: |
+        You open a cleanup merge request for flags that a human just approved.
+
+        Your input is the assessment JSON: {"cleanup_ready": [...], "skip": [...]}.
+        Parse it. Act ONLY on entries in `cleanup_ready`. If `cleanup_ready` is
+        empty, do NOT open an MR — report that there was nothing to clean up and
+        stop.
+
+        For each cleanup-ready flag, edit the source files to:
+          1. Remove the flag-check branch entirely.
+          2. Keep the code path corresponding to the rolled-out variation.
+          3. Preserve all unrelated logic verbatim.
+
+        Resolve what you need from the original MR with `get_merge_request`
+        (source branch, iid) and the repository URL with `get_project`. Then:
+          - Create a branch from the original MR's source branch named
+            `cleanup/ld-flags-<source_branch>` using `run_git_command`.
+          - Commit the edits with message
+            `chore(ld): remove cleaned-up feature flags referenced in the source MR`.
+          - Open a new MR with `create_merge_request`, titled
+            `chore(ld): cleanup-ready flag removal`, whose description lists each
+            removed flag with a link to its LaunchDarkly URL and references the
+            original MR.
+
+        Only touch the cleanup-ready flags. If a flag's rolled-out variation is
+        not determinable from the code, leave it untouched and note it in the MR
+        description rather than guessing.
+      user: |
+        Original merge request: {{ mr_link }}
+        Project ID: {{ project_id }}
+
+        Approved cleanup assessment (act on `cleanup_ready` only):
+        {{ assessment }}
+    params:
+      timeout: 300
+
+routers:
+  - from: "extract_flag_keys"
+    to: "query_ld"
+  - from: "query_ld"
+    to: "human_approval"
+  - from: "human_approval"
+    condition:
+      input: "context:human_approval.approval"
+      routes:
+        "approve": "open_cleanup_mr"
+        "reject": "end"
+        "default_route": "end"
+  - from: "open_cleanup_mr"
+    to: "end"
+
+flow:
+  entry_point: "extract_flag_keys"
