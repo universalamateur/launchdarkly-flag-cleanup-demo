@@ -1,4 +1,8 @@
 # launchdarkly-flag-cleanup-demo
+
+![Project logo](./logo.png)
+
+[Lead repository on GitLab](https://gitlab.com/universalamateur1/launchdarkly-flag-cleanup-demo)
 GitLab Duo Agent Platform × LaunchDarkly demo — when a merge request transitions from draft to ready, a custom flow scans the diff for LaunchDarkly feature-flag references, queries LD's feature-management MCP for each flag's cleanup-readiness, and (after human approval) opens a cleanup MR that removes the flag check and keeps the rolled-out variation.
 
 Built 2026-05-19 as the joint demo artifact for the GitLab × LaunchDarkly weekly sync. SA: Falko Sieverding (GitLab). Partner SA: Breno Gomes. LD-side leads: Eric Angeles + Natalie Friedman (MCP marketplace).
